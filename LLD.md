@@ -826,6 +826,9 @@ CHANNELS_ENABLED=whatsapp   # Comma-separated: whatsapp,telegram,slack,discord,c
 # === Discord (optional) ===
 # DISCORD_BOT_TOKEN=
 
+# === Timezone ===
+TIMEZONE=Asia/Kolkata    # All dates displayed in this timezone. Stored as UTC in DB.
+
 # === Archive ===
 AUTO_ARCHIVE_DAYS=7
 

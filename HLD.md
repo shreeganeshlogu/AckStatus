@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-AckStatus is a lightweight order acknowledgment and status tracking system for small shops. Customers receive WhatsApp notifications about their order status and can check progress anytime without visiting the shop.
+AckStatus is a lightweight order acknowledgment and status tracking system for small shops. Customers receive notifications (via Telegram, with support for WhatsApp/Slack/Discord) about their order status and can check progress anytime without visiting the shop.
 
 **Primary use case:** Laundry shops replacing physical token systems with digital status tracking.
 
@@ -41,7 +41,7 @@ System generates unique Order ID (e.g., ACK-7X3M)
 [If OTP_REQUIRED=true] System generates 6-digit OTP, stores hash
         │
         ▼
-System sends WhatsApp acknowledgment to customer:
+System sends acknowledgment to customer (via Telegram/configured channel):
   - Order ID
   - Shop name
   - OTP (if enabled)
@@ -64,7 +64,7 @@ Views list of active orders
 Selects an order → Advances to next step
         │
         ▼
-System sends WhatsApp push notification to customer:
+System sends push notification to customer:
   "Order ACK-7X3M: Now at 'Washing' (Step 2 of 4)"
         │
         ▼
@@ -75,7 +75,7 @@ System sends WhatsApp push notification to customer:
 ### 3.3 Status Check (Customer Side)
 
 ```
-Customer sends WhatsApp message: "status ACK-7X3M"
+Customer sends message to bot: "status ACK-7X3M"
         │
         ▼
 System looks up order by code
@@ -215,7 +215,8 @@ All shop-specific configuration lives in `.env`:
 | `ENCRYPTION_KEY` | AES-256 key for PII | `<32-byte base64>` |
 | `MESSENGER_URL` | Messenger service URL | `http://messenger:4000` |
 | `MESSENGER_API_KEY` | Shared secret for backend ↔ messenger | `<random>` |
-| `CHANNELS_ENABLED` | Which channels to activate | `whatsapp` / `whatsapp,telegram` |
+| `CHANNELS_ENABLED` | Which channels to activate | `console,telegram` |
+| `TIMEZONE` | Shop timezone for all displayed dates | `Asia/Kolkata` |
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql://...` |
 
 **Cloning for a new shop** = copy repo + update `.env` + deploy container.
