@@ -1,0 +1,50 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ackstatus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ackstatus}
+      POSTGRES_DB: ${POSTGRES_DB:-ackstatus}
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ackstatus}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+
+  messenger:
+    build: ./messenger
+    restart: unless-stopped
+    depends_on:
+      - backend
+    env_file: .env
+    volumes:
+      - messenger_auth:/app/auth
+    ports:
+      - "${MESSENGER_PORT:-4000}:4000"
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+
+volumes:
+  pgdata:
+  messenger_auth:
