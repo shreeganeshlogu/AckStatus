@@ -7,7 +7,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.db import engine, async_session
-from app.models import Base, Shop, User
+from app.models import Base, Shop, TenantSettings, User
+from app.models.tenant_settings import DEFAULT_FEATURES
 from app.routes import api_router
 from app.services.auth import hash_password
 from app.tasks.archive import archive_old_orders
@@ -21,7 +22,7 @@ scheduler = AsyncIOScheduler()
 
 
 async def seed_default_data():
-    """Create default shop and admin user on first run."""
+    """Create default shop, tenant settings, and admin user on first run."""
     async with async_session() as db:
         result = await db.execute(select(Shop))
         shop = result.scalar_one_or_none()
@@ -36,6 +37,15 @@ async def seed_default_data():
             db.add(shop)
             await db.flush()
 
+            # Create tenant settings
+            ts = TenantSettings(
+                shop_id=shop.id,
+                plan="standard",
+                features_enabled=DEFAULT_FEATURES,
+            )
+            db.add(ts)
+
+            # Create admin/owner
             admin = User(
                 shop_id=shop.id,
                 username=settings.DEFAULT_ADMIN_USERNAME,
@@ -44,7 +54,7 @@ async def seed_default_data():
             )
             db.add(admin)
             await db.commit()
-            logger.info("Seeded default shop '%s' and admin user", shop.name)
+            logger.info("Seeded default shop '%s', tenant settings, and admin user", shop.name)
 
 
 @asynccontextmanager
@@ -66,7 +76,7 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-app = FastAPI(title="AckStatus", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="AckStatus", version="0.2.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

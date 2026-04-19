@@ -15,15 +15,16 @@ export default function Layout({ user, onLogout }: LayoutProps) {
     navigate("/login");
   };
 
-  const navLink = (to: string, label: string) => {
-    const isActive = location.pathname === to || (to === "/" && location.pathname === "/");
+  const navLink = (to: string, label: string, ownerOnly = false) => {
+    if (ownerOnly && user.role !== "owner") return null;
+    const isActive = location.pathname === to || (to !== "/" && location.pathname.startsWith(to));
     return (
       <Link
         to={to}
         style={{
           color: isActive ? "#fff" : "rgba(255,255,255,0.65)",
           textDecoration: "none",
-          fontSize: "14px",
+          fontSize: "13px",
           fontWeight: isActive ? "600" : "400",
           padding: "6px 0",
           borderBottom: isActive ? "2px solid #fff" : "2px solid transparent",
@@ -49,18 +50,22 @@ export default function Layout({ user, onLogout }: LayoutProps) {
           boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
         }}
       >
-        <div style={{ display: "flex", gap: "28px", alignItems: "center" }}>
-          <Link to="/" style={{ color: "#fff", textDecoration: "none", fontWeight: "700", fontSize: "17px", letterSpacing: "-0.3px" }}>
+        <div style={{ display: "flex", gap: "20px", alignItems: "center" }}>
+          <Link to="/" style={{ color: "#fff", textDecoration: "none", fontWeight: "700", fontSize: "16px", letterSpacing: "-0.3px", marginRight: "8px" }}>
             AckStatus
           </Link>
           {navLink("/", "Dashboard")}
           {navLink("/orders/new", "New Order")}
+          {navLink("/customers", "Customers")}
           {navLink("/archive", "Archive")}
-          {user.role === "owner" && navLink("/settings", "Settings")}
+          {navLink("/agents", "Agents", true)}
+          {navLink("/analytics", "Analytics", true)}
+          {navLink("/broadcasts", "Broadcasts", true)}
+          {navLink("/settings", "Settings", true)}
         </div>
         <div style={{ display: "flex", gap: "16px", alignItems: "center" }}>
-          <span style={{ color: "rgba(255,255,255,0.5)", fontSize: "13px" }}>
-            {user.username}
+          <span style={{ color: "rgba(255,255,255,0.5)", fontSize: "12px" }}>
+            {user.username} ({user.role})
           </span>
           <button
             onClick={handleLogout}
@@ -71,7 +76,7 @@ export default function Layout({ user, onLogout }: LayoutProps) {
               padding: "5px 14px",
               borderRadius: "5px",
               cursor: "pointer",
-              fontSize: "13px",
+              fontSize: "12px",
             }}
           >
             Logout

@@ -1,10 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from pydantic import BaseModel
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db import get_db
 from app.middleware.auth import get_current_user
+from app.models.customer import Customer
 from app.models.order import Order
 from app.models.order_status_log import OrderStatusLog
 from app.models.shop import Shop
@@ -18,36 +20,18 @@ from app.schemas.order import (
     StatusLogEntry,
     StepAdvanceResponse,
 )
+from app.services.customer import hash_phone
 from app.services.encryption import encryption_service
+from app.services.feature_flags import require_permission
 from app.services.messenger_client import messenger_client
 from app.services.order_code import generate_order_code
 from app.services.otp import otp_service
+from app.services.pricing import calculate_order_total
 from app.services.timezone import to_local, format_local
 
 from datetime import datetime, timezone
 
 router = APIRouter(prefix="/orders", tags=["orders"])
-
-
-def _localize_order(o: Order, steps: list, **extra) -> OrderResponse:
-    """Build an OrderResponse with all dates converted to local timezone."""
-    step_idx = min(o.current_step, len(steps) - 1)
-    return OrderResponse(
-        id=str(o.id),
-        order_code=o.order_code,
-        customer_name=o.customer_name,
-        items=o.items,
-        items_note=o.items_note,
-        items_summary=_items_summary(o.items),
-        current_step=o.current_step,
-        current_step_name=steps[step_idx],
-        total_steps=len(steps),
-        status=o.status,
-        estimated_at=to_local(o.estimated_at),
-        created_at=to_local(o.created_at),
-        updated_at=to_local(o.updated_at),
-        **extra,
-    )
 
 
 def _items_summary(items: list | None) -> str | None:
@@ -59,12 +43,68 @@ def _items_summary(items: list | None) -> str | None:
     return ", ".join(parts)
 
 
+def _localize_order(o: Order, steps: list, **extra) -> OrderResponse:
+    step_idx = min(o.current_step, len(steps) - 1)
+    return OrderResponse(
+        id=str(o.id),
+        order_code=o.order_code,
+        customer_name=o.customer_name,
+        items=o.items,
+        items_note=o.items_note,
+        items_summary=_items_summary(o.items),
+        subtotal=float(o.subtotal),
+        discount_type=o.discount_type,
+        discount_value=float(o.discount_value) if o.discount_value else None,
+        total=float(o.total),
+        payment_status=o.payment_status,
+        payment_method=o.payment_method,
+        current_step=o.current_step,
+        current_step_name=steps[step_idx],
+        total_steps=len(steps),
+        status=o.status,
+        estimated_at=to_local(o.estimated_at),
+        created_at=to_local(o.created_at),
+        updated_at=to_local(o.updated_at),
+        **extra,
+    )
+
+
 async def _get_shop(db: AsyncSession, shop_id: str) -> Shop:
     result = await db.execute(select(Shop).where(Shop.id == shop_id))
     shop = result.scalar_one_or_none()
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
     return shop
+
+
+async def _get_or_create_customer(
+    db: AsyncSession, shop_id, phone: str, name: str, user_id: str | None = None
+) -> Customer:
+    """Find existing customer by phone hash, or create a new one."""
+    ph = hash_phone(phone)
+    result = await db.execute(
+        select(Customer).where(Customer.shop_id == shop_id, Customer.phone_hash == ph)
+    )
+    customer = result.scalar_one_or_none()
+
+    if customer:
+        # Update name if changed
+        if customer.name != name:
+            customer.name = name
+            customer.updated_by = user_id
+        return customer
+
+    # Create new customer
+    customer = Customer(
+        shop_id=shop_id,
+        phone=encryption_service.encrypt(phone),
+        phone_hash=ph,
+        name=name,
+        created_by=user_id,
+    )
+    db.add(customer)
+    await db.flush()
+    return customer
 
 
 @router.get("/stats")
@@ -75,7 +115,6 @@ async def order_stats(
     shop = await _get_shop(db, current_user["shop_id"])
     steps = shop.steps
 
-    # Count active orders grouped by current_step
     result = await db.execute(
         select(Order.current_step, func.count())
         .where(Order.shop_id == shop.id, Order.status == "active")
@@ -90,11 +129,9 @@ async def order_stats(
         total_active += count
         step_counts.append({"step": step_name, "count": count})
 
-    # Count completed today
     today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     completed_today_result = await db.execute(
-        select(func.count())
-        .where(
+        select(func.count()).where(
             Order.shop_id == shop.id,
             Order.status == "completed",
             Order.completed_at >= today_start,
@@ -102,10 +139,22 @@ async def order_stats(
     )
     completed_today = completed_today_result.scalar() or 0
 
+    # Today's revenue
+    revenue_result = await db.execute(
+        select(func.sum(Order.total)).where(
+            Order.shop_id == shop.id,
+            Order.payment_status == "paid",
+            Order.completed_at >= today_start,
+        )
+    )
+    revenue_today = float(revenue_result.scalar() or 0)
+
     return {
         "steps": step_counts,
         "total_active": total_active,
         "completed_today": completed_today,
+        "revenue_today": revenue_today,
+        "currency": shop.currency,
     }
 
 
@@ -115,6 +164,7 @@ async def create_order(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    require_permission(current_user, "can_create_orders")
     shop = await _get_shop(db, current_user["shop_id"])
     steps = shop.steps
 
@@ -127,8 +177,30 @@ async def create_order(
     else:
         raise HTTPException(status_code=500, detail="Failed to generate unique code")
 
-    # Encrypt phone (PII), name stored as plaintext for searchability
+    # Get or create customer
+    customer = await _get_or_create_customer(
+        db, shop.id, body.customer_phone, body.customer_name, current_user["sub"]
+    )
+
+    # Encrypt phone
     encrypted_phone = encryption_service.encrypt(body.customer_phone)
+
+    # Build items with prices from shop config
+    items_data = None
+    if body.items:
+        price_map = {it["name"]: it.get("price", 0) for it in shop.item_types}
+        items_data = []
+        for item in body.items:
+            price = item.price if item.price is not None else price_map.get(item.type, 0)
+            items_data.append({
+                "type": item.type,
+                "qty": item.qty,
+                "price": price,
+                "discount": 0,
+            })
+
+    # Calculate totals
+    subtotal, total = calculate_order_total(items_data)
 
     # OTP
     otp_plain = None
@@ -136,21 +208,31 @@ async def create_order(
     if settings.OTP_REQUIRED:
         otp_plain, otp_hash = otp_service.generate()
 
-    items_data = [item.model_dump() for item in body.items] if body.items else None
-
     order = Order(
         shop_id=shop.id,
+        customer_id=customer.id,
         order_code=code,
         customer_phone=encrypted_phone,
         customer_name=body.customer_name,
         items=items_data,
         items_note=body.items_note,
+        subtotal=subtotal,
+        total=total,
         current_step=0,
         otp_hash=otp_hash,
         status="active",
         estimated_at=body.estimated_at,
+        created_by=current_user["sub"],
     )
     db.add(order)
+
+    # Update customer stats
+    now = datetime.now(timezone.utc)
+    customer.total_orders += 1
+    customer.last_order_at = now
+    if not customer.first_order_at:
+        customer.first_order_at = now
+
     await db.commit()
     await db.refresh(order)
 
@@ -197,20 +279,15 @@ async def list_orders(
         Order.shop_id == shop.id, Order.status == status_filter
     )
 
-    # Filter by step
     if step is not None:
         query = query.where(Order.current_step == step)
-
-    # Filter by date range
     if created_from:
         query = query.where(Order.created_at >= created_from)
     if created_to:
         query = query.where(Order.created_at <= created_to)
 
-    # Search by name or order code (both plaintext now, fast SQL search)
     if search:
         search_term = search.strip()
-        from sqlalchemy import or_
         query = query.where(
             or_(
                 Order.order_code.ilike(f"%{search_term}%"),
@@ -218,7 +295,6 @@ async def list_orders(
             )
         )
 
-    # Sort
     if sort == "created_asc":
         query = query.order_by(Order.created_at.asc())
     elif sort == "estimated_asc":
@@ -228,11 +304,9 @@ async def list_orders(
     else:
         query = query.order_by(Order.created_at.desc())
 
-    # Count
     count_query = select(func.count()).select_from(query.subquery())
     total = (await db.execute(count_query)).scalar() or 0
 
-    # Paginate
     query = query.offset((page - 1) * per_page).limit(per_page)
     result = await db.execute(query)
     orders = result.scalars().all()
@@ -258,7 +332,6 @@ async def get_order(
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    # Fetch status logs
     logs_result = await db.execute(
         select(OrderStatusLog)
         .where(OrderStatusLog.order_id == order.id)
@@ -281,10 +354,10 @@ async def get_order(
             )
         )
 
-    base = _localize_order(
-        order, steps,
-        customer_phone=encryption_service.decrypt(order.customer_phone),
-    )
+    can_view_phone = current_user.get("role") == "owner" or current_user.get("permissions", {}).get("can_view_phone", False)
+    phone = encryption_service.decrypt(order.customer_phone) if can_view_phone else "****"
+
+    base = _localize_order(order, steps, customer_phone=phone)
 
     return OrderDetailResponse(
         **base.model_dump(),
@@ -300,6 +373,7 @@ async def advance_step(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    require_permission(current_user, "can_advance_status")
     shop = await _get_shop(db, current_user["shop_id"])
     steps = shop.steps
 
@@ -320,6 +394,7 @@ async def advance_step(
     from_step = order.current_step
     order.current_step += 1
     order.updated_at = datetime.now(timezone.utc)
+    order.updated_by = current_user["sub"]
 
     log = OrderStatusLog(
         order_id=order.id,
@@ -331,7 +406,6 @@ async def advance_step(
     await db.commit()
     await db.refresh(order)
 
-    # Send notification via registered channels (Telegram, etc.)
     step_name = steps[order.current_step]
     if order.current_step == len(steps) - 1:
         otp_line = ""
@@ -351,6 +425,74 @@ async def advance_step(
     )
 
 
+class PaymentRequest(BaseModel):
+    amount: float
+    method: str  # cash, upi, card, other
+
+
+@router.post("/{order_code}/payment")
+async def record_payment(
+    order_code: str,
+    body: PaymentRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    require_permission(current_user, "can_handle_pickup")
+
+    result = await db.execute(
+        select(Order).where(
+            Order.order_code == order_code, Order.shop_id == current_user["shop_id"]
+        )
+    )
+    order = result.scalar_one_or_none()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    from decimal import Decimal
+    order.payment_amount = Decimal(str(body.amount))
+    order.payment_method = body.method
+    order.payment_status = "paid" if body.amount >= float(order.total) else "partial"
+    order.updated_by = current_user["sub"]
+    await db.commit()
+
+    return {"message": "Payment recorded", "payment_status": order.payment_status}
+
+
+class DiscountRequest(BaseModel):
+    discount_type: str  # percentage, flat
+    discount_value: float
+
+
+@router.post("/{order_code}/discount")
+async def apply_discount(
+    order_code: str,
+    body: DiscountRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    require_permission(current_user, "can_apply_discounts")
+
+    result = await db.execute(
+        select(Order).where(
+            Order.order_code == order_code, Order.shop_id == current_user["shop_id"]
+        )
+    )
+    order = result.scalar_one_or_none()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    from decimal import Decimal
+    order.discount_type = body.discount_type
+    order.discount_value = Decimal(str(body.discount_value))
+
+    _, new_total = calculate_order_total(order.items, body.discount_type, body.discount_value)
+    order.total = new_total
+    order.updated_by = current_user["sub"]
+    await db.commit()
+
+    return {"message": "Discount applied", "total": float(order.total)}
+
+
 @router.post("/{order_code}/pickup", response_model=PickupResponse)
 async def pickup_order(
     order_code: str,
@@ -358,6 +500,7 @@ async def pickup_order(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    require_permission(current_user, "can_handle_pickup")
     shop = await _get_shop(db, current_user["shop_id"])
 
     result = await db.execute(
@@ -369,7 +512,6 @@ async def pickup_order(
     if order.status != "active":
         raise HTTPException(status_code=400, detail="Order is not active")
 
-    # Verify OTP if required
     if settings.OTP_REQUIRED:
         if not body.otp:
             raise HTTPException(status_code=400, detail="OTP is required")
@@ -382,10 +524,10 @@ async def pickup_order(
     order.status = "completed"
     order.completed_at = now
     order.updated_at = now
+    order.updated_by = current_user["sub"]
     await db.commit()
     await db.refresh(order)
 
-    # Send notification via registered channels
     msg = f"Order {order.order_code} picked up. Thank you for choosing {shop.name}!"
     await messenger_client.send_to_order(order.order_code, msg)
 

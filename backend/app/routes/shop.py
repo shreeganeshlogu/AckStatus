@@ -6,6 +6,7 @@ from app.config import settings
 from app.db import get_db
 from app.middleware.auth import get_current_user, require_owner
 from app.models.shop import Shop
+from app.models.tenant_settings import TenantSettings
 from app.schemas.shop import (
     ItemTypesUpdateRequest,
     ItemTypesUpdateResponse,
@@ -29,6 +30,12 @@ async def get_shop(
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
 
+    # Get feature flags
+    ts_result = await db.execute(
+        select(TenantSettings).where(TenantSettings.shop_id == shop.id)
+    )
+    ts = ts_result.scalar_one_or_none()
+
     return ShopResponse(
         id=str(shop.id),
         name=shop.name,
@@ -36,9 +43,11 @@ async def get_shop(
         address=shop.address,
         steps=shop.steps,
         item_types=shop.item_types,
+        currency=shop.currency,
         otp_required=settings.OTP_REQUIRED,
         auto_archive_days=settings.AUTO_ARCHIVE_DAYS,
         telegram_bot_username=settings.TELEGRAM_BOT_USERNAME or None,
+        features_enabled=ts.features_enabled if ts else None,
     )
 
 
@@ -56,6 +65,7 @@ async def update_steps(
         raise HTTPException(status_code=404, detail="Shop not found")
 
     shop.steps = body.steps
+    shop.updated_by = current_user["sub"]
     await db.commit()
 
     return StepsUpdateResponse(
@@ -77,7 +87,8 @@ async def update_item_types(
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
 
-    shop.item_types = body.item_types
+    shop.item_types = [it.model_dump() for it in body.item_types]
+    shop.updated_by = current_user["sub"]
     await db.commit()
 
     return ItemTypesUpdateResponse(

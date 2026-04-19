@@ -10,6 +10,13 @@ export interface LoginResponse {
   user: UserInfo;
 }
 
+export interface OrderItem {
+  type: string;
+  qty: number;
+  price?: number;
+  discount?: number;
+}
+
 export interface Order {
   id: string;
   order_code: string;
@@ -18,6 +25,12 @@ export interface Order {
   items?: OrderItem[];
   items_note?: string;
   items_summary?: string;
+  subtotal: number;
+  discount_type?: string;
+  discount_value?: number;
+  total: number;
+  payment_status: string;
+  payment_method?: string;
   current_step: number;
   current_step_name: string;
   total_steps: number;
@@ -59,11 +72,13 @@ export interface OrderStats {
   steps: StepCount[];
   total_active: number;
   completed_today: number;
+  revenue_today: number;
+  currency: string;
 }
 
-export interface OrderItem {
-  type: string;
-  qty: number;
+export interface ItemType {
+  name: string;
+  price: number;
 }
 
 export interface ShopInfo {
@@ -72,8 +87,41 @@ export interface ShopInfo {
   phone?: string;
   address?: string;
   steps: string[];
-  item_types: string[];
+  item_types: ItemType[];
+  currency: string;
   otp_required: boolean;
   auto_archive_days: number;
   telegram_bot_username?: string;
+  features_enabled?: Record<string, boolean>;
+}
+
+export interface CustomerInfo {
+  id: string;
+  name: string;
+  phone?: string;
+  notes?: string;
+  telegram_chat_id?: string;
+  total_orders: number;
+  first_order_at?: string;
+  last_order_at?: string;
+}
+
+export interface AgentInfo {
+  id: string;
+  username: string;
+  role: string;
+  permissions: Record<string, boolean>;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface BroadcastInfo {
+  id: string;
+  message: string;
+  audience_filter: Record<string, number>;
+  total_recipients: number;
+  sent_count: number;
+  failed_count: number;
+  status: string;
+  created_at: string;
 }

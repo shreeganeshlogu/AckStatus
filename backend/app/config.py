@@ -33,9 +33,13 @@ class Settings(BaseSettings):
     # Archive
     AUTO_ARCHIVE_DAYS: int = 7
 
-    # Admin
+    # Shop Admin
     DEFAULT_ADMIN_USERNAME: str = "admin"
     DEFAULT_ADMIN_PASSWORD: str = "changeme123"
+
+    # Superadmin
+    SUPERADMIN_USERNAME: str = "superadmin"
+    SUPERADMIN_PASSWORD: str = "superadmin123"
 
     # App
     DEBUG: bool = False

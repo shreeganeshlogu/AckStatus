@@ -2,11 +2,11 @@
 
 ## 1. Overview
 
-AckStatus is a lightweight order acknowledgment and status tracking system for small shops. Customers receive notifications (via Telegram, with support for WhatsApp/Slack/Discord) about their order status and can check progress anytime without visiting the shop.
+AckStatus is an order acknowledgment, status tracking, and billing system for small shops. Customers receive real-time notifications (via Telegram, with support for WhatsApp/Slack/Discord) about their order status. Shop owners manage orders, pricing, customers, and agents through a web dashboard.
 
-**Primary use case:** Laundry shops replacing physical token systems with digital status tracking.
+**Primary use case:** Laundry shops replacing physical token systems with digital status tracking and billing.
 
-**Deployment model:** Single-tenant. One instance per shop, containerized, independently deployable.
+**Deployment model:** Single-tenant per shop (clone + deploy). Architecture is designed for future multi-tenant migration with a superadmin dashboard.
 
 ---
 
@@ -14,10 +14,11 @@ AckStatus is a lightweight order acknowledgment and status tracking system for s
 
 | Actor | Interface | Description |
 |-------|-----------|-------------|
-| Shop Owner | Web Dashboard | Configures shop settings, manages agents, views reports |
-| Shop Agent | Web Dashboard | Creates orders, updates status, handles pickup |
-| Customer | WhatsApp / Telegram / Slack / Discord | Receives notifications, checks order status |
-| System | Background Jobs | Auto-archives old orders, sends notifications |
+| Superadmin | Superadmin Dashboard | Platform owner. Manages shops/tenants, controls feature flags per shop, sets plan limits |
+| Shop Owner | Shop Dashboard | Configures shop settings, manages agents + permissions, views analytics, sends broadcasts |
+| Shop Agent | Shop Dashboard | Creates orders, updates status, handles pickup (permissions controlled by owner) |
+| Customer | Telegram / WhatsApp / Slack / Discord | Receives notifications, checks order status, receives broadcasts |
+| System | Background Jobs | Auto-archives old orders, sends scheduled broadcasts |
 
 ---
 
@@ -32,24 +33,28 @@ Customer arrives at shop
 Shop Agent opens dashboard
         │
         ▼
-Enters: phone (required), name (required), items/notes (optional), estimated time (optional)
+Enters: phone (required), name (required)
+  → If returning customer: auto-fills name, shows order history
+  → Selects items from item picker (Shirt x3, Pants x2, etc.)
+  → Adds special instructions (optional)
+  → Sets estimated completion time (quick-pick or custom)
         │
         ▼
 System generates unique Order ID (e.g., ACK-7X3M)
+System auto-calculates order total from item prices
         │
         ▼
-[If OTP_REQUIRED=true] System generates 6-digit OTP, stores hash
+[If OTP_REQUIRED enabled] System generates 6-digit OTP, stores hash
         │
         ▼
 System sends acknowledgment to customer (via Telegram/configured channel):
-  - Order ID
-  - Shop name
-  - OTP (if enabled)
+  - Order ID, Shop name, Items + Total, OTP (if enabled)
   - Estimated completion time
   - Instructions to check status
         │
         ▼
 Order status set to Step 1 (e.g., "Received")
+Receipt available for download (PDF) with QR code
 ```
 
 ### 3.2 Status Updates (Shop Side)
@@ -58,7 +63,7 @@ Order status set to Step 1 (e.g., "Received")
 Shop Agent opens dashboard
         │
         ▼
-Views list of active orders
+Views list of active orders (searchable by name/code, filterable by step/date)
         │
         ▼
 Selects an order → Advances to next step
@@ -75,16 +80,21 @@ System sends push notification to customer:
 ### 3.3 Status Check (Customer Side)
 
 ```
-Customer sends message to bot: "status ACK-7X3M"
+Customer sends message to bot: "status" or "status ACK-7X3M"
         │
         ▼
-System looks up order by code
+[If "status" with no code]
+  → System looks up all active orders for this customer's chat_id
+  → If 1 order: shows full status
+  → If multiple: shows list
         │
         ▼
-System replies: "Order ACK-7X3M: Washing (Step 2 of 4)"
+[If "status ACK-7X3M"]
+  → System looks up specific order
+  → Replies with current status
 ```
 
-### 3.4 Pickup
+### 3.4 Pickup & Payment
 
 ```
 Customer arrives at shop
@@ -93,23 +103,38 @@ Customer arrives at shop
 Shop Agent enters Order ID on dashboard
         │
         ▼
-[If OTP_REQUIRED=true]
-  → Customer provides OTP
-  → System verifies OTP hash
-  → If mismatch: reject
+[If OTP enabled] → Customer provides OTP → System verifies
         │
         ▼
-[If OTP_REQUIRED=false]
-  → Shop owner verifies customer identity personally
+Agent records payment: amount, method (cash/UPI/card), discount (if any)
         │
         ▼
 Order marked as "Completed"
         │
         ▼
-Order moves to archive after confirmation
+Final receipt available (PDF) with payment details
+System sends completion notification to customer
 ```
 
-### 3.5 Auto-Archive
+### 3.5 Broadcast Messaging
+
+```
+Owner opens Broadcast page
+        │
+        ▼
+Selects audience: last 30 / 60 / 90 days / custom range
+        │
+        ▼
+Types message (e.g., "20% off this weekend!")
+        │
+        ▼
+System sends to all matching customers in background (non-blocking)
+        │
+        ▼
+Owner sees delivery status: "Sent 45/50, 5 failed"
+```
+
+### 3.6 Auto-Archive
 
 ```
 Background job runs daily
@@ -127,42 +152,43 @@ Marks them as "archived"
 ## 4. Architecture
 
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│                         DOCKER COMPOSE                           │
-│                                                                  │
-│  ┌────────────┐    ┌────────────────┐    ┌────────────┐          │
-│  │  Frontend   │───▶│    Backend     │───▶│ PostgreSQL │          │
-│  │  (React)    │    │   (FastAPI)    │    │            │          │
-│  │  :3000      │    │   :8000        │    │  :5432     │          │
-│  └────────────┘    └───────┬────────┘    └────────────┘          │
-│                            │                                     │
-│                            ▼                                     │
-│                   ┌────────────────┐                             │
-│                   │   Messenger    │  ← Node.js microservice     │
-│                   │   Service      │                             │
-│                   │   :4000        │                             │
-│                   └───────┬────────┘                             │
-│                           │                                      │
-│              ┌────────────┼────────────┬──────────────┐          │
-│              ▼            ▼            ▼              ▼          │
-│        ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐     │
-│        │ WhatsApp │ │ Telegram │ │  Slack   │ │ Discord  │     │
-│        │ (Baileys)│ │ (grammY) │ │  (Bolt)  │ │(discord. │     │
-│        │          │ │          │ │          │ │   js)    │     │
-│        └──────────┘ └──────────┘ └──────────┘ └──────────┘     │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────┐
+│                            DOCKER COMPOSE                              │
+│                                                                        │
+│  ┌───────────────┐  ┌────────────┐  ┌────────────────┐  ┌──────────┐  │
+│  │  Superadmin    │  │  Frontend   │  │    Backend     │  │PostgreSQL│  │
+│  │  Dashboard     │  │  (React)    │──▶  (FastAPI)    │──▶          │  │
+│  │  (React)       │  │  :3000      │  │  :8000        │  │  :5432   │  │
+│  │  :3001         │──▶             │  └──────┬────────┘  └──────────┘  │
+│  └───────────────┘  └────────────┘          │                          │
+│                                              ▼                          │
+│                                     ┌────────────────┐                 │
+│                                     │   Messenger    │                 │
+│                                     │   Service      │                 │
+│                                     │   :4000        │                 │
+│                                     └───────┬────────┘                 │
+│                                             │                          │
+│                                ┌────────────┼────────────┐             │
+│                                ▼            ▼            ▼             │
+│                          ┌──────────┐ ┌──────────┐ ┌──────────┐       │
+│                          │ Telegram │ │  Slack   │ │ Discord  │       │
+│                          │ (grammY) │ │  (Bolt)  │ │(discord. │       │
+│                          │          │ │          │ │   js)    │       │
+│                          └──────────┘ └──────────┘ └──────────┘       │
+│                                                                        │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Component Responsibilities
 
 | Component | Responsibility |
 |-----------|---------------|
-| **Frontend (React + Vite)** | Shop dashboard SPA — order management, status updates, pickup verification, settings |
-| **Backend (FastAPI)** | REST API, business logic, encryption/decryption of PII, JWT auth, background scheduling |
-| **PostgreSQL** | Persistent storage with encrypted PII columns (phone, name) |
-| **Messenger Service (Node.js)** | Lightweight messaging microservice. Handles outbound messages (send) and inbound messages (receive + rule-based reply). Uses the same libraries as NanoClaw: Baileys (WhatsApp), grammY (Telegram), Bolt (Slack), discord.js (Discord). No AI — purely rule-based pattern matching for inbound status checks. |
-| **Background Scheduler** | Auto-archive job running daily |
+| **Superadmin Dashboard (React)** | Tenant management, feature flags per shop, plan/tier control, global analytics |
+| **Shop Frontend (React + Vite)** | Shop dashboard — orders, billing, customers, agents, analytics, broadcasts, settings |
+| **Backend (FastAPI)** | REST API, business logic, encryption, JWT auth, feature flag enforcement, PDF generation, background jobs |
+| **PostgreSQL** | Persistent storage with encrypted PII, audit trail on all tables |
+| **Messenger Service (Node.js)** | Multi-channel messaging — outbound notifications, inbound status checks, broadcast delivery |
+| **Background Scheduler** | Auto-archive, scheduled broadcasts |
 
 ---
 
@@ -170,20 +196,19 @@ Marks them as "archived"
 
 | Layer | Technology | Rationale |
 |-------|-----------|-----------|
-| Backend | Python 3.12 + FastAPI | Fast development, excellent library ecosystem for encryption |
+| Backend | Python 3.12 + FastAPI | Fast development, excellent library ecosystem |
 | ORM | SQLAlchemy 2.0 | Mature, async support, good migration tooling |
-| Migrations | Alembic | Standard for SQLAlchemy projects |
-| Database | PostgreSQL 16 | Reliable, JSONB support for flexible step config |
-| Frontend | React 18 + Vite + TypeScript | Simple SPA, fast build tooling |
-| Auth | JWT (access tokens) | Stateless, simple for single-tenant |
-| Encryption | AES-256 (cryptography lib) | Industry standard for data at rest |
-| OTP Hashing | bcrypt | One-way hash, standard for secrets |
-| Containerization | Docker Compose | Single command deployment, easy cloning per shop |
-| Messenger Service | Node.js + TypeScript | Same runtime as underlying channel libraries (Baileys, grammY, Bolt, discord.js) — no bridging overhead |
-| WhatsApp | Baileys (via Messenger Service) | Same library NanoClaw uses, free, no API costs |
-| Telegram | grammY (via Messenger Service) | Lightweight Telegram Bot API framework |
-| Slack | Bolt (via Messenger Service) | Official Slack SDK, Socket Mode (no public URL needed) |
-| Discord | discord.js (via Messenger Service) | Standard Discord bot library |
+| Migrations | Alembic | Standard for SQLAlchemy, proper schema versioning |
+| Database | PostgreSQL 16 | Reliable, JSONB for flexible config, full-text search |
+| Shop Frontend | React 18 + Vite + TypeScript | Simple SPA, fast build tooling |
+| Superadmin Frontend | React 18 + Vite + TypeScript | Separate app, same stack |
+| Auth | JWT (access tokens) | Stateless, role-based (superadmin / owner / agent) |
+| Encryption | AES-256-GCM (cryptography lib) | Industry standard for phone numbers at rest |
+| PDF Generation | ReportLab or WeasyPrint | Receipt/invoice PDF generation |
+| Charts | Recharts or Chart.js | Analytics visualizations |
+| Containerization | Docker Compose | Single command deployment |
+| Messenger Service | Node.js + TypeScript | Native runtime for channel libraries |
+| Telegram | grammY | Lightweight Telegram Bot API framework |
 
 ---
 
@@ -192,117 +217,210 @@ Marks them as "archived"
 | Concern | Approach |
 |---------|----------|
 | Phone numbers at rest | AES-256-GCM column-level encryption in application layer |
-| Customer names | Stored as plaintext for fast search (names alone are not uniquely identifying PII) |
+| Customer names | Stored as plaintext for fast search |
 | OTP storage | bcrypt hashed, never stored in plaintext |
 | Encryption key | Stored in environment variable, never in code or DB |
 | Dashboard auth | Username + password (bcrypt hashed), JWT access tokens |
+| Role-based access | Three roles: superadmin, owner, agent. Per-agent permissions configurable by owner |
 | API security | All endpoints behind JWT auth except messenger internal API |
 | Messenger ↔ Backend | Internal API secured via shared secret (`MESSENGER_API_KEY`) |
+| Audit trail | All tables have `created_by`, `created_at`, `updated_by`, `updated_at` |
+| Feature flags | Two-level: superadmin sets ceiling per shop, owner configures within ceiling |
 | HTTPS | Handled at reverse proxy / deployment level |
 
 ---
 
 ## 7. Configuration Strategy
 
-All shop-specific configuration lives in `.env`:
+### Two-Level Feature Flags
+
+```
+Superadmin sets what a shop CAN use (tenant_settings table)
+        ↓
+Owner configures what IS active + what agents can access (shop_settings JSONB)
+        ↓
+Agent sees only what they're allowed to
+```
+
+Feature flags are stored as JSONB in the database, modifiable at runtime without restart.
+
+### Toggleable Features
+
+| Feature | Controlled By | Default |
+|---------|--------------|---------|
+| OTP at pickup | Superadmin + Owner | Off |
+| Pricing/billing | Superadmin | On |
+| Discounts (percentage) | Superadmin | On |
+| Discounts (flat) | Superadmin | On |
+| Discounts (per-item) | Superadmin | Off |
+| Receipt generation | Superadmin | On |
+| Customer history | Superadmin | On |
+| Analytics | Superadmin | On |
+| Broadcast messaging | Superadmin | On |
+| Telegram notifications | Superadmin | On |
+| Agent management | Superadmin | On |
+
+### Environment Config (.env)
 
 | Config | Purpose | Example |
 |--------|---------|---------|
 | `SHOP_NAME` | Displayed in notifications | `"Quick Wash Laundry"` |
 | `SHOP_STEPS` | Workflow steps (JSON array) | `'["Received","Washing","Drying","Ready"]'` |
-| `OTP_REQUIRED` | Toggle OTP verification at pickup | `false` |
-| `AUTO_ARCHIVE_DAYS` | Days before auto-archiving | `7` |
 | `ENCRYPTION_KEY` | AES-256 key for PII | `<32-byte base64>` |
 | `MESSENGER_URL` | Messenger service URL | `http://messenger:4000` |
 | `MESSENGER_API_KEY` | Shared secret for backend ↔ messenger | `<random>` |
 | `CHANNELS_ENABLED` | Which channels to activate | `console,telegram` |
 | `TIMEZONE` | Shop timezone for all displayed dates | `Asia/Kolkata` |
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql://...` |
-
-**Cloning for a new shop** = copy repo + update `.env` + deploy container.
-
----
-
-## 8. Messenger Service Design
-
-A lightweight Node.js microservice that handles all channel communication. Uses the same libraries as NanoClaw (Baileys, grammY, Bolt, discord.js) but with **zero AI** — purely rule-based message handling.
-
-### Architecture
-
-```
-                    ┌─────────────────────────────────┐
-                    │       Messenger Service          │
-                    │         (Node.js)                │
-                    │                                  │
-  Backend ────────▶ │  HTTP API (:4000)                │
-  (send requests)   │    POST /send                    │
-                    │    GET  /health                   │
-                    │                                  │
-                    │  Channel Registry                │
-                    │    ├── WhatsApp (Baileys)        │
-                    │    ├── Telegram (grammY)         │
-                    │    ├── Slack (Bolt)              │
-                    │    └── Discord (discord.js)      │
-                    │                                  │
-  Backend ◀──────── │  Inbound Handler                 │
-  (webhook POST)    │    Rule-based pattern matching   │
-                    │    "status ACK-7X3M" → lookup    │
-                    └─────────────────────────────────┘
-```
-
-### Communication Flow
-
-**Outbound (Backend → Messenger → Customer):**
-1. Backend calls `POST http://messenger:4000/send` with `{ channel, recipient, message }`
-2. Messenger routes to the correct channel adapter
-3. Channel adapter delivers the message
-
-**Inbound (Customer → Messenger → Backend → Messenger → Customer):**
-1. Customer sends a message on any channel
-2. Messenger receives it via channel listener
-3. Messenger applies rule-based parsing (regex: `status <ORDER_CODE>`)
-4. Messenger calls `GET http://backend:8000/api/internal/status/{code}` to look up the order
-5. Messenger formats the response and replies on the same channel
-6. Unrecognized messages get a help text reply
-
-### Channel Adapters
-
-Each channel is a pluggable adapter activated via `CHANNELS_ENABLED` env var:
-
-| Channel | Library | Auth Method | Free? |
-|---------|---------|-------------|-------|
-| WhatsApp | Baileys | QR code / pairing code | Yes (personal number) |
-| Telegram | grammY | Bot token from @BotFather | Yes |
-| Slack | Bolt | Bot token + Socket Mode | Yes (free workspace) |
-| Discord | discord.js | Bot token from Developer Portal | Yes |
-| Console | built-in | None | Yes (dev only) |
-
-**Adding a new channel** = implement the adapter interface + add to registry. No backend changes needed.
-
-### Why a Separate Microservice?
-
-- **Language alignment**: Baileys, grammY, Bolt, discord.js are all JavaScript/TypeScript libraries. Running them in Node.js is natural; wrapping them in Python would be fragile.
-- **Isolation**: If WhatsApp disconnects or a channel crashes, the backend + dashboard stay up.
-- **Simplicity**: The messenger does one thing — send and receive messages. The backend does everything else.
-- **Reusability**: The messenger service could be reused for other projects beyond AckStatus.
+| `SUPERADMIN_SECRET` | JWT secret for superadmin auth | `<random>` |
 
 ---
 
-## 9. Deployment Model
+## 8. Pricing & Billing Design
+
+### Item Pricing
+
+- Each item type has a configurable price set by the shop owner
+- `item_types` on shop stores: `[{"name": "Shirt", "price": 30}, {"name": "Saree", "price": 100}]`
+- Order total auto-calculated: sum of (qty × price) for each item
+
+### Discounts (Toggleable by Superadmin)
+
+- **Percentage discount**: 10% off total
+- **Flat discount**: INR 50 off
+- **Per-item discount**: Waive charge for specific item (e.g., stained shirt, no charge)
+
+### Payment Tracking
+
+- Payment status: `unpaid` / `partial` / `paid`
+- Payment method: `cash` / `upi` / `card` / `other`
+- Payment recorded at pickup or anytime before
+
+---
+
+## 9. Customer Management
+
+- **Customer table**: phone (encrypted), name, notes, first_order_at, last_order_at, total_orders
+- **Returning customer detection**: When agent enters phone number, system checks for existing customer → auto-fills name, shows history
+- **Customer notes**: Shop can add notes ("prefers extra starch", "VIP")
+- **Order history**: Full list of past orders per customer
+- **Broadcast targeting**: Filter customers by last order date range
+
+---
+
+## 10. Messenger Service Design
+
+Same architecture as before — lightweight Node.js microservice with pluggable channel adapters. Extended with:
+
+- **Broadcast endpoint**: `POST /broadcast` — sends a message to a list of chat_ids in background
+- **Delivery tracking**: Returns send success/failure per recipient
+- **Rate limiting**: 1-second delay between messages to avoid platform throttling
+
+---
+
+## 11. Superadmin Dashboard
+
+Separate React app (:3001) for platform management.
+
+### Pages
+
+| Page | Description |
+|------|-------------|
+| Login | Superadmin auth (separate JWT) |
+| Shops | List all shops, create/edit/disable shops |
+| Shop Detail | View shop config, orders, agents. Toggle features. Set plan tier |
+| Tenant Settings | Per-shop feature flags (JSONB editor) |
+| Global Analytics | Orders across all shops, active shops, revenue |
+
+### Tenant Settings Table
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `shop_id` | UUID FK | Which shop |
+| `features_enabled` | JSONB | `{"pricing": true, "discounts_pct": true, "discounts_flat": true, "discounts_item": false, "analytics": true, "broadcasts": true, "receipts": true, "customer_history": true, "otp": false}` |
+| `max_agents` | INT | Max agents this shop can have |
+| `max_orders_per_day` | INT | Optional daily limit (0 = unlimited) |
+| `plan` | VARCHAR | `"basic"` / `"standard"` / `"premium"` |
+
+---
+
+## 12. Analytics (Owner-Only, Toggleable)
+
+| Metric | Chart Type |
+|--------|-----------|
+| Orders per day/week/month | Line/bar chart |
+| Revenue per day/week/month | Line/bar chart |
+| Average time from received to ready | Single number + trend |
+| Most popular items | Horizontal bar chart |
+| Busiest hours | Heatmap or bar chart |
+| Agent activity | Table (who processed how many orders) |
+
+Time range filter: Today / This Week / This Month / Custom range.
+
+---
+
+## 13. Agent Management
+
+- Owner creates/edits/disables agents from the dashboard
+- Each agent has individual login credentials
+- Per-agent permissions (configurable by owner):
+
+| Permission | Description | Default |
+|-----------|-------------|---------|
+| `can_create_orders` | Create new orders | On |
+| `can_advance_status` | Move orders to next step | On |
+| `can_handle_pickup` | Complete orders at pickup | On |
+| `can_apply_discounts` | Apply discounts to orders | Off |
+| `can_view_customer_history` | See customer past orders | On |
+| `can_view_phone` | See decrypted phone numbers | On |
+
+- Audit: Every action tracked with `created_by` / `updated_by`
+- Owner sees agent activity in analytics
+
+---
+
+## 14. Receipt Generation
+
+### Two Receipt Moments
+
+1. **At order creation** — Items, quantities, prices, total, QR code (Telegram deep link), estimated completion
+2. **At pickup/completion** — Same + payment details, discount applied, completion date
+
+### Format
+
+- Generated as PDF server-side
+- Downloadable from dashboard (button on order detail + order creation success screen)
+- Contains: shop name/address/phone, order code, customer name, items table, total, discount, payment, QR code, date/time
+
+---
+
+## 15. Audit Trail
+
+All database tables include:
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `created_at` | TIMESTAMP WITH TZ | When record was created |
+| `created_by` | UUID FK → users | Who created it |
+| `updated_at` | TIMESTAMP WITH TZ | Last update time |
+| `updated_by` | UUID FK → users | Who last updated it |
+
+---
+
+## 16. Deployment Model
 
 ```
-Per shop deployment:
+Per shop deployment (current):
 
   Server / VPS
   ├── docker-compose.yml
   ├── .env (shop-specific config)
   └── Containers:
-      ├── ackstatus-frontend   (port 3000)
-      ├── ackstatus-backend    (port 8000)
-      ├── ackstatus-messenger  (port 4000)
-      └── ackstatus-db         (port 5432, volume-mounted)
+      ├── ackstatus-superadmin  (port 3001)
+      ├── ackstatus-frontend    (port 3000)
+      ├── ackstatus-backend     (port 8000)
+      ├── ackstatus-messenger   (port 4000)
+      └── ackstatus-db          (port 5432, volume-mounted)
 ```
 
-- Each shop gets its own isolated stack
-- No shared database or infrastructure between shops
-- Scaling: vertical (bigger server) is sufficient for 100+ orders/day
+Future multi-tenant: single backend instance serves all shops, isolated by `shop_id` on every query.

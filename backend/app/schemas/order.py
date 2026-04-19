@@ -6,13 +6,14 @@ from pydantic import BaseModel, Field
 class OrderItem(BaseModel):
     type: str
     qty: int = Field(..., ge=1)
+    price: float | None = None  # If not provided, uses shop item_type price
 
 
 class OrderCreate(BaseModel):
     customer_phone: str = Field(..., pattern=r"^\d{10}$")
     customer_name: str = Field(..., min_length=1, max_length=255)
     items: list[OrderItem] | None = None
-    items_note: str | None = None  # Special instructions
+    items_note: str | None = None
     estimated_at: datetime | None = None
 
 
@@ -21,9 +22,15 @@ class OrderResponse(BaseModel):
     order_code: str
     customer_name: str
     customer_phone: str | None = None
-    items: list[OrderItem] | None = None
+    items: list[dict] | None = None
     items_note: str | None = None
-    items_summary: str | None = None  # "3x Shirt, 2x Pants"
+    items_summary: str | None = None
+    subtotal: float = 0
+    discount_type: str | None = None
+    discount_value: float | None = None
+    total: float = 0
+    payment_status: str = "unpaid"
+    payment_method: str | None = None
     current_step: int
     current_step_name: str
     total_steps: int

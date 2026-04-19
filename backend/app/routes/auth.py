@@ -3,7 +3,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
-from app.middleware.auth import get_current_user
 from app.models.user import User
 from app.schemas.auth import LoginRequest, LoginResponse, UserInfo
 from app.services.auth import create_access_token, verify_password
@@ -23,8 +22,20 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials"
         )
 
+    # Check if shop is active
+    from app.models.shop import Shop
+    shop_result = await db.execute(select(Shop).where(Shop.id == user.shop_id))
+    shop = shop_result.scalar_one_or_none()
+    if shop and not shop.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Shop is disabled"
+        )
+
     token = create_access_token(
-        user_id=str(user.id), shop_id=str(user.shop_id), role=user.role
+        user_id=str(user.id),
+        shop_id=str(user.shop_id),
+        role=user.role,
+        permissions=user.permissions,
     )
     return LoginResponse(
         access_token=token,

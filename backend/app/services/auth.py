@@ -14,11 +14,17 @@ def verify_password(plain: str, hashed: str) -> bool:
     return bcrypt.verify(plain, hashed)
 
 
-def create_access_token(user_id: str, shop_id: str, role: str) -> str:
+def create_access_token(
+    user_id: str,
+    shop_id: str,
+    role: str,
+    permissions: dict | None = None,
+) -> str:
     payload = {
         "sub": user_id,
         "shop_id": shop_id,
         "role": role,
+        "permissions": permissions or {},
         "exp": datetime.now(timezone.utc) + timedelta(hours=settings.JWT_EXPIRY_HOURS),
     }
     return jwt.encode(payload, settings.JWT_SECRET, algorithm="HS256")

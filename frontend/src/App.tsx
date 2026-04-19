@@ -7,6 +7,11 @@ import Dashboard from "./pages/Dashboard";
 import NewOrder from "./pages/NewOrder";
 import OrderDetail from "./pages/OrderDetail";
 import Archive from "./pages/Archive";
+import Customers from "./pages/Customers";
+import CustomerDetail from "./pages/CustomerDetail";
+import Agents from "./pages/Agents";
+import Analytics from "./pages/Analytics";
+import Broadcasts from "./pages/Broadcasts";
 import Settings from "./pages/Settings";
 
 export default function App() {
@@ -32,6 +37,11 @@ export default function App() {
           <Route path="/orders/new" element={<NewOrder />} />
           <Route path="/orders/:code" element={<OrderDetail />} />
           <Route path="/archive" element={<Archive />} />
+          <Route path="/customers" element={<Customers />} />
+          <Route path="/customers/:id" element={<CustomerDetail />} />
+          <Route path="/agents" element={<Agents />} />
+          <Route path="/analytics" element={<Analytics />} />
+          <Route path="/broadcasts" element={<Broadcasts />} />
           <Route path="/settings" element={<Settings />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
